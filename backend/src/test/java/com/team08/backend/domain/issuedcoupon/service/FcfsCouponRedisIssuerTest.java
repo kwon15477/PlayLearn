@@ -95,6 +95,72 @@ class FcfsCouponRedisIssuerTest {
         assertThat(redisTemplate.opsForSet().isMember(ISSUED_KEY, "2")).isFalse();
     }
 
+    @Test
+    @DisplayName("성공: 롤백하면 재고가 원복되고 발급 유저 기록에서 제거된다")
+    void rollback_success_restoresStockAndRemovesIssuedUser() {
+        // given
+        CouponPolicy policy = policy(1L, 2);
+        fcfsCouponRedisIssuer.issue(1L, policy);
+        assertThat(redisTemplate.opsForValue().get(STOCK_KEY)).isEqualTo("1");
+        assertThat(redisTemplate.opsForSet().isMember(ISSUED_KEY, "1")).isTrue();
+
+        // when
+        fcfsCouponRedisIssuer.rollback(1L, 1L);
+
+        // then
+        assertThat(redisTemplate.opsForValue().get(STOCK_KEY)).isEqualTo("2");
+        assertThat(redisTemplate.opsForSet().isMember(ISSUED_KEY, "1")).isFalse();
+    }
+
+    @Test
+    @DisplayName("성공: 롤백 후에는 재고가 복구돼서 다른 유저가 다시 발급받을 수 있다")
+    void rollback_thenOtherUserCanIssueAgain() {
+        // given: 재고 1개를 1번 유저가 선점해 품절 상태로 만듦
+        CouponPolicy policy = policy(1L, 1);
+        fcfsCouponRedisIssuer.issue(1L, policy);
+        assertThatThrownBy(() -> fcfsCouponRedisIssuer.issue(2L, policy))
+                .isInstanceOf(CouponExhaustedException.class);
+
+        // when: 1번 유저 건을 롤백
+        fcfsCouponRedisIssuer.rollback(1L, 1L);
+
+        // then: 2번 유저가 그 슬롯을 정상적으로 받을 수 있다
+        fcfsCouponRedisIssuer.issue(2L, policy);
+        assertThat(redisTemplate.opsForValue().get(STOCK_KEY)).isEqualTo("0");
+        assertThat(redisTemplate.opsForSet().isMember(ISSUED_KEY, "2")).isTrue();
+    }
+
+    @Test
+    @DisplayName("성공: 발급된 적 없는 유저를 롤백해도 재고가 잘못 늘어나지 않는다")
+    void rollback_userNeverIssued_doesNotInflateStock() {
+        // given: 아무도 발급받지 않은 상태 (재고 2)
+        CouponPolicy policy = policy(1L, 2);
+        redisTemplate.opsForValue().set(STOCK_KEY, "2");
+
+        // when: 발급 이력이 없는 유저에 대해 롤백을 호출
+        fcfsCouponRedisIssuer.rollback(999L, 1L);
+
+        // then: SREM이 0을 반환하므로(제거된 멤버 없음) 재고는 그대로 2여야 한다
+        assertThat(redisTemplate.opsForValue().get(STOCK_KEY)).isEqualTo("2");
+    }
+
+    @Test
+    @DisplayName("성공: 같은 유저에 대해 롤백을 두 번 호출해도 재고는 한 번만 복구된다 (멱등성)")
+    void rollback_calledTwice_incrementsStockOnlyOnce() {
+        // given
+        CouponPolicy policy = policy(1L, 2);
+        fcfsCouponRedisIssuer.issue(1L, policy);
+        assertThat(redisTemplate.opsForValue().get(STOCK_KEY)).isEqualTo("1");
+
+        // when: 재시도 등으로 롤백이 중복 호출되는 상황을 재현
+        fcfsCouponRedisIssuer.rollback(1L, 1L);
+        fcfsCouponRedisIssuer.rollback(1L, 1L);
+
+        // then: 첫 번째 호출에서만 SREM이 1을 반환(멤버 제거 성공)하고,
+        // 두 번째 호출은 이미 없는 멤버라 SREM이 0을 반환해 INCR이 실행되지 않는다
+        assertThat(redisTemplate.opsForValue().get(STOCK_KEY)).isEqualTo("2");
+    }
+
     private CouponPolicy policy(Long policyId, Integer totalQuantity) {
         CouponPolicy policy = mock(CouponPolicy.class);
         when(policy.getId()).thenReturn(policyId);

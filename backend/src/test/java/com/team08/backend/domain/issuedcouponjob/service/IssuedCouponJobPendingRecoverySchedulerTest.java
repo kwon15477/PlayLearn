@@ -1,6 +1,7 @@
 package com.team08.backend.domain.issuedcouponjob.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.team08.backend.domain.issuedcoupon.service.FcfsCouponRedisIssuer;
 import com.team08.backend.global.redis.stream.AbstractPendingRecoveryScheduler.ClaimedRecord;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -30,11 +31,15 @@ class IssuedCouponJobPendingRecoverySchedulerTest {
     @Mock
     private IssuedCouponJobProcessor issuedCouponJobProcessor;
 
+    @Mock
+    private FcfsCouponRedisIssuer fcfsCouponRedisIssuer;
+
     private IssuedCouponJobPendingRecoveryScheduler scheduler;
 
     @BeforeEach
     void setUp() {
-        scheduler = new IssuedCouponJobPendingRecoveryScheduler(redisTemplate, objectMapper, issuedCouponJobProcessor);
+        scheduler = new IssuedCouponJobPendingRecoveryScheduler(
+                redisTemplate, objectMapper, issuedCouponJobProcessor, fcfsCouponRedisIssuer);
     }
 
     @Test
@@ -102,5 +107,37 @@ class IssuedCouponJobPendingRecoverySchedulerTest {
 
         verify(issuedCouponJobProcessor).process(requestId2, userId2, policyId2);
         verify(ackCallback).accept(recordId2);
+    }
+
+    @Test
+    @DisplayName("성공: DLQ 격리(onPoisonMessage) 시 선점해둔 Redis 재고/발급 기록을 롤백한다")
+    void onPoisonMessage_rollsBackRedisStock() {
+        // given
+        Long userId = 300L;
+        Long policyId = 400L;
+        ClaimedRecord record = new ClaimedRecord(
+                "1234-2",
+                Map.of("userId", String.valueOf(userId), "policyId", String.valueOf(policyId)),
+                4L
+        );
+
+        // when
+        scheduler.onPoisonMessage(record);
+
+        // then
+        verify(fcfsCouponRedisIssuer).rollback(userId, policyId);
+    }
+
+    @Test
+    @DisplayName("성공: DLQ 페이로드에 userId/policyId가 없으면 롤백을 호출하지 않는다")
+    void onPoisonMessage_missingPayload_doesNotRollback() {
+        // given
+        ClaimedRecord record = new ClaimedRecord("1234-3", Map.of(), 4L);
+
+        // when
+        scheduler.onPoisonMessage(record);
+
+        // then
+        verify(fcfsCouponRedisIssuer, Mockito.never()).rollback(Mockito.anyLong(), Mockito.anyLong());
     }
 }

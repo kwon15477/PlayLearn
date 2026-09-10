@@ -1,5 +1,6 @@
 package com.team08.backend.domain.issuedcouponjob.service;
 
+import com.team08.backend.domain.issuedcoupon.service.FcfsCouponRedisIssuer;
 import com.team08.backend.domain.issuedcouponjob.entity.IssuedCouponJob;
 import com.team08.backend.domain.issuedcouponjob.entity.IssuedCouponJobStatus;
 import com.team08.backend.domain.issuedcoupon.exception.JobAlreadyProcessingException;
@@ -31,6 +32,9 @@ class IssuedCouponJobProcessorTest {
     @Mock
     private IssuedCouponJobIssuer issuedCouponJobIssuer;
 
+    @Mock
+    private FcfsCouponRedisIssuer fcfsCouponRedisIssuer;
+
     private final Clock clock = Clock.fixed(Instant.parse("2026-06-14T10:00:00Z"), ZoneId.systemDefault());
 
     private IssuedCouponJobProcessor issuedCouponJobProcessor;
@@ -40,6 +44,7 @@ class IssuedCouponJobProcessorTest {
         issuedCouponJobProcessor = new IssuedCouponJobProcessor(
                 issuedCouponJobWriter,
                 issuedCouponJobIssuer,
+                fcfsCouponRedisIssuer,
                 clock
         );
     }
@@ -128,8 +133,8 @@ class IssuedCouponJobProcessorTest {
     }
 
     @Test
-    @DisplayName("성공: 쿠폰 소진 예외 발생 시 작업 상태를 FAILED로 변경하고 정상 반환한다")
-    void process_fail_couponExhausted_marksFailed() {
+    @DisplayName("성공: 쿠폰 소진 예외 발생 시 Redis 재고를 롤백하고 작업 상태를 FAILED로 변경한다")
+    void process_fail_couponExhausted_rollsBackRedisAndMarksFailed() {
         // given
         Long userId = 1L;
         Long policyId = 2L;
@@ -143,6 +148,33 @@ class IssuedCouponJobProcessorTest {
         when(issuedCouponJobWriter.tryAcquireProcessing(requestId, userId, policyId, LocalDateTime.now(clock))).thenReturn(lockResult);
         doThrow(new com.team08.backend.domain.couponpolicy.exception.CouponExhaustedException())
                 .when(issuedCouponJobIssuer).issueCoupon(jobId, userId, policyId);
+
+        // when
+        issuedCouponJobProcessor.process(requestId, userId, policyId);
+
+        // then
+        Mockito.verify(fcfsCouponRedisIssuer, Mockito.times(1)).rollback(userId, policyId);
+        Mockito.verify(issuedCouponJobWriter, Mockito.times(1)).markFailed(jobId, LocalDateTime.now(clock));
+    }
+
+    @Test
+    @DisplayName("성공: 쿠폰 소진 시 Redis 롤백이 실패해도 작업 상태는 FAILED로 변경된다")
+    void process_fail_couponExhausted_rollbackFails_stillMarksFailed() {
+        // given
+        Long userId = 1L;
+        Long policyId = 2L;
+        Long jobId = 10L;
+        String requestId = UUID.randomUUID().toString();
+
+        IssuedCouponJob job = Mockito.mock(IssuedCouponJob.class);
+        when(job.getId()).thenReturn(jobId);
+
+        JobLockResult lockResult = new JobLockResult(job, true);
+        when(issuedCouponJobWriter.tryAcquireProcessing(requestId, userId, policyId, LocalDateTime.now(clock))).thenReturn(lockResult);
+        doThrow(new com.team08.backend.domain.couponpolicy.exception.CouponExhaustedException())
+                .when(issuedCouponJobIssuer).issueCoupon(jobId, userId, policyId);
+        doThrow(new RuntimeException("Redis 장애"))
+                .when(fcfsCouponRedisIssuer).rollback(userId, policyId);
 
         // when
         issuedCouponJobProcessor.process(requestId, userId, policyId);
@@ -173,5 +205,6 @@ class IssuedCouponJobProcessorTest {
                 .isInstanceOf(IllegalStateException.class);
 
         Mockito.verify(issuedCouponJobWriter, Mockito.times(1)).markRetry(jobId, LocalDateTime.now(clock));
+        Mockito.verify(fcfsCouponRedisIssuer, Mockito.never()).rollback(Mockito.anyLong(), Mockito.anyLong());
     }
 }
