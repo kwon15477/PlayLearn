@@ -3,6 +3,7 @@ package com.team08.backend.domain.issuedcouponjob.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.team08.backend.domain.issuedcoupon.service.FcfsCouponRedisIssuer;
 import com.team08.backend.global.redis.stream.AbstractPendingRecoveryScheduler.ClaimedRecord;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -16,6 +17,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.function.Consumer;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.verify;
 
@@ -34,12 +36,14 @@ class IssuedCouponJobPendingRecoverySchedulerTest {
     @Mock
     private FcfsCouponRedisIssuer fcfsCouponRedisIssuer;
 
+    private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+
     private IssuedCouponJobPendingRecoveryScheduler scheduler;
 
     @BeforeEach
     void setUp() {
         scheduler = new IssuedCouponJobPendingRecoveryScheduler(
-                redisTemplate, objectMapper, issuedCouponJobProcessor, fcfsCouponRedisIssuer);
+                redisTemplate, objectMapper, issuedCouponJobProcessor, fcfsCouponRedisIssuer, meterRegistry);
     }
 
     @Test
@@ -126,6 +130,8 @@ class IssuedCouponJobPendingRecoverySchedulerTest {
 
         // then
         verify(fcfsCouponRedisIssuer).rollback(userId, policyId);
+        assertThat(meterRegistry.get("coupon.rollback.count").tag("reason", "dlq_poison").counter().count())
+                .isEqualTo(1.0);
     }
 
     @Test

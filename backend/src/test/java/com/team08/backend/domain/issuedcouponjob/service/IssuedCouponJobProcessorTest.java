@@ -9,6 +9,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.mockito.Mock;
 import org.mockito.Mockito;
 import org.mockito.junit.jupiter.MockitoExtension;
@@ -19,6 +20,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.UUID;
 
+import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.when;
@@ -36,6 +38,7 @@ class IssuedCouponJobProcessorTest {
     private FcfsCouponRedisIssuer fcfsCouponRedisIssuer;
 
     private final Clock clock = Clock.fixed(Instant.parse("2026-06-14T10:00:00Z"), ZoneId.systemDefault());
+    private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
 
     private IssuedCouponJobProcessor issuedCouponJobProcessor;
 
@@ -45,7 +48,8 @@ class IssuedCouponJobProcessorTest {
                 issuedCouponJobWriter,
                 issuedCouponJobIssuer,
                 fcfsCouponRedisIssuer,
-                clock
+                clock,
+                meterRegistry
         );
     }
 
@@ -155,6 +159,8 @@ class IssuedCouponJobProcessorTest {
         // then
         Mockito.verify(fcfsCouponRedisIssuer, Mockito.times(1)).rollback(userId, policyId);
         Mockito.verify(issuedCouponJobWriter, Mockito.times(1)).markFailed(jobId, LocalDateTime.now(clock));
+        assertThat(meterRegistry.get("coupon.rollback.count").tag("reason", "db_exhausted").counter().count())
+                .isEqualTo(1.0);
     }
 
     @Test
@@ -181,6 +187,8 @@ class IssuedCouponJobProcessorTest {
 
         // then
         Mockito.verify(issuedCouponJobWriter, Mockito.times(1)).markFailed(jobId, LocalDateTime.now(clock));
+        assertThat(meterRegistry.get("coupon.rollback.failure.count").tag("reason", "db_exhausted").counter().count())
+                .isEqualTo(1.0);
     }
 
     @Test

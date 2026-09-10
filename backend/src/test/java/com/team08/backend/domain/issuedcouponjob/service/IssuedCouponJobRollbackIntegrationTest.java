@@ -7,6 +7,7 @@ import com.team08.backend.domain.issuedcoupon.service.FcfsCouponRedisIssuer;
 import com.team08.backend.domain.issuedcouponjob.entity.IssuedCouponJob;
 import com.team08.backend.domain.issuedcouponjob.service.IssuedCouponJobWriter.JobLockResult;
 import com.team08.backend.global.redis.stream.AbstractPendingRecoveryScheduler.ClaimedRecord;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.BeforeEach;
@@ -108,8 +109,9 @@ class IssuedCouponJobRollbackIntegrationTest {
         doThrow(new CouponExhaustedException())
                 .when(issuedCouponJobIssuer).issueCoupon(jobId, userId, POLICY_ID);
 
+        SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
         IssuedCouponJobProcessor processor = new IssuedCouponJobProcessor(
-                issuedCouponJobWriter, issuedCouponJobIssuer, fcfsCouponRedisIssuer, clock);
+                issuedCouponJobWriter, issuedCouponJobIssuer, fcfsCouponRedisIssuer, clock, meterRegistry);
 
         // when: DB 쪽에서 재고 소진으로 최종 실패 처리
         processor.process(requestId, userId, POLICY_ID);
@@ -122,6 +124,10 @@ class IssuedCouponJobRollbackIntegrationTest {
         fcfsCouponRedisIssuer.issue(2L, policyWithStock(1));
         assertThat(redisTemplate.opsForValue().get(STOCK_KEY)).isEqualTo("0");
         assertThat(redisTemplate.opsForSet().isMember(ISSUED_KEY, "2")).isTrue();
+
+        // and: 롤백 분기 발생이 실제로 메트릭에 집계된다
+        assertThat(meterRegistry.get("coupon.rollback.count").tag("reason", "db_exhausted").counter().count())
+                .isEqualTo(1.0);
     }
 
     @Test
@@ -132,11 +138,13 @@ class IssuedCouponJobRollbackIntegrationTest {
         fcfsCouponRedisIssuer.issue(userId, policyWithStock(1));
         assertThat(redisTemplate.opsForValue().get(STOCK_KEY)).isEqualTo("0");
 
+        SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
         IssuedCouponJobPendingRecoveryScheduler scheduler = new IssuedCouponJobPendingRecoveryScheduler(
                 redisTemplate,
                 new ObjectMapper(),
                 mock(IssuedCouponJobProcessor.class),
-                fcfsCouponRedisIssuer
+                fcfsCouponRedisIssuer,
+                meterRegistry
         );
 
         ClaimedRecord record = new ClaimedRecord(
@@ -151,5 +159,7 @@ class IssuedCouponJobRollbackIntegrationTest {
         // then
         assertThat(redisTemplate.opsForValue().get(STOCK_KEY)).isEqualTo("1");
         assertThat(redisTemplate.opsForSet().isMember(ISSUED_KEY, String.valueOf(userId))).isFalse();
+        assertThat(meterRegistry.get("coupon.rollback.count").tag("reason", "dlq_poison").counter().count())
+                .isEqualTo(1.0);
     }
 }

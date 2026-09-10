@@ -3,6 +3,7 @@ package com.team08.backend.domain.issuedcouponjob.service;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.team08.backend.domain.issuedcoupon.service.FcfsCouponRedisIssuer;
 import com.team08.backend.global.redis.stream.AbstractPendingRecoveryScheduler;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -17,15 +18,18 @@ public class IssuedCouponJobPendingRecoveryScheduler extends AbstractPendingReco
 
     private final IssuedCouponJobProcessor issuedCouponJobProcessor;
     private final FcfsCouponRedisIssuer fcfsCouponRedisIssuer;
+    private final MeterRegistry meterRegistry;
 
     public IssuedCouponJobPendingRecoveryScheduler(
             StringRedisTemplate redisTemplate,
             ObjectMapper objectMapper,
             IssuedCouponJobProcessor issuedCouponJobProcessor,
-            FcfsCouponRedisIssuer fcfsCouponRedisIssuer) {
+            FcfsCouponRedisIssuer fcfsCouponRedisIssuer,
+            MeterRegistry meterRegistry) {
         super(redisTemplate, objectMapper, "issued-coupon-job");
         this.issuedCouponJobProcessor = issuedCouponJobProcessor;
         this.fcfsCouponRedisIssuer = fcfsCouponRedisIssuer;
+        this.meterRegistry = meterRegistry;
     }
 
     @Override
@@ -70,6 +74,13 @@ public class IssuedCouponJobPendingRecoveryScheduler extends AbstractPendingReco
         if (userIdStr == null || policyIdStr == null) {
             return;
         }
-        fcfsCouponRedisIssuer.rollback(Long.valueOf(userIdStr), Long.valueOf(policyIdStr));
+        meterRegistry.counter("coupon.rollback.count", "reason", "dlq_poison").increment();
+        try {
+            fcfsCouponRedisIssuer.rollback(Long.valueOf(userIdStr), Long.valueOf(policyIdStr));
+        } catch (Exception rollbackException) {
+            meterRegistry.counter("coupon.rollback.failure.count", "reason", "dlq_poison").increment();
+            org.slf4j.LoggerFactory.getLogger(IssuedCouponJobPendingRecoveryScheduler.class)
+                    .error("DLQ 격리 시 Redis 쿠폰 재고 롤백 실패. recordId={}", record.recordId(), rollbackException);
+        }
     }
 }
