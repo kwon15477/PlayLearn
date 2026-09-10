@@ -1,6 +1,7 @@
 package com.team08.backend.domain.issuedcouponjob.service;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.team08.backend.domain.issuedcoupon.service.FcfsCouponRedisIssuer;
 import com.team08.backend.global.redis.stream.AbstractPendingRecoveryScheduler;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -15,13 +16,16 @@ import java.util.function.Consumer;
 public class IssuedCouponJobPendingRecoveryScheduler extends AbstractPendingRecoveryScheduler {
 
     private final IssuedCouponJobProcessor issuedCouponJobProcessor;
+    private final FcfsCouponRedisIssuer fcfsCouponRedisIssuer;
 
     public IssuedCouponJobPendingRecoveryScheduler(
             StringRedisTemplate redisTemplate,
             ObjectMapper objectMapper,
-            IssuedCouponJobProcessor issuedCouponJobProcessor) {
+            IssuedCouponJobProcessor issuedCouponJobProcessor,
+            FcfsCouponRedisIssuer fcfsCouponRedisIssuer) {
         super(redisTemplate, objectMapper, "issued-coupon-job");
         this.issuedCouponJobProcessor = issuedCouponJobProcessor;
+        this.fcfsCouponRedisIssuer = fcfsCouponRedisIssuer;
     }
 
     @Override
@@ -57,5 +61,15 @@ public class IssuedCouponJobPendingRecoveryScheduler extends AbstractPendingReco
                         .warn("Issued Coupon Job 복구 처리 중 예외 발생. recordId={}", record.recordId(), e);
             }
         }
+    }
+    
+    @Override
+    protected void onPoisonMessage(ClaimedRecord record) {
+        String userIdStr = record.payload().get("userId");
+        String policyIdStr = record.payload().get("policyId");
+        if (userIdStr == null || policyIdStr == null) {
+            return;
+        }
+        fcfsCouponRedisIssuer.rollback(Long.valueOf(userIdStr), Long.valueOf(policyIdStr));
     }
 }

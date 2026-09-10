@@ -104,11 +104,21 @@ public abstract class AbstractPendingRecoveryScheduler {
             String dlqKey = getStreamKey() + ":dlq";
             redisTemplate.opsForList().rightPush(dlqKey, dlqMessage.toJson(objectMapper));
 
+            try {
+                onPoisonMessage(record);
+            } catch (Exception hookException) {
+                org.slf4j.LoggerFactory.getLogger(getClass()).error(
+                        "Poison Message 훅(onPoisonMessage) 처리 중 예외 발생. recordId={}", record.recordId(), hookException);
+            }
+
             ack(record.recordId());
         } catch (Exception e) {
             org.slf4j.LoggerFactory.getLogger(getClass()).error(
                     "Poison Message를 DLQ에 저장하는 중 예외 발생. recordId={}", record.recordId(), e);
         }
+    }
+    
+    protected void onPoisonMessage(ClaimedRecord record) {
     }
 
     @SuppressWarnings("unchecked")
