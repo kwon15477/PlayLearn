@@ -25,9 +25,11 @@ import java.time.ZoneId;
 import java.util.List;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
+import static org.mockito.BDDMockito.willThrow;
 import static org.mockito.Mockito.times;
 
 @ExtendWith(MockitoExtension.class)
@@ -106,6 +108,34 @@ class AllUsersCouponMaterializerTest {
         // then
         then(issuedCouponWriter).should().saveAllWithConcurrencyProtection(any());
         then(issuedCouponWriter).should().saveWithConcurrencyProtection(any(IssuedCoupon.class));
+    }
+
+    @Test
+    @DisplayName("성공 카운트 Redis 반영이 실패해도 예외를 전파하지 않고, 나머지 정책의 카운트 반영도 계속 시도한다")
+    void materializeForUser_redisCountFails_stillIssuesCouponsAndContinuesOtherCounts() {
+        // given
+        CouponPolicy policyA = manualAllUsersPolicy(11L);
+        CouponPolicy policyB = manualAllUsersPolicy(12L);
+        LocalDateTime now = LocalDateTime.now(clock);
+        given(couponIssueRequestRepository.findMaterializableAllUsersPolicies(1L, now))
+                .willReturn(List.of(policyA, policyB));
+        given(issuedCouponWriter.saveAllWithConcurrencyProtection(any()))
+                .willAnswer(invocation -> invocation.getArgument(0));
+        willThrow(new RuntimeException("redis 연결 실패"))
+                .given(successCountRedisCounter).incrementSuccessCount(11L);
+
+        // when & then: materialize 자체는 예외 없이 끝나야 한다
+        assertThatCode(() -> materializer.materializeForUser(1L))
+                .doesNotThrowAnyException();
+
+        // then: DB 저장은 두 정책 모두에 대해 정상적으로 한 번에 처리되고,
+        // 11번 정책의 Redis 카운트 실패가 12번 정책의 카운트 시도를 막지 않는다
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<List<IssuedCoupon>> listCaptor = ArgumentCaptor.forClass(List.class);
+        then(issuedCouponWriter).should(times(1)).saveAllWithConcurrencyProtection(listCaptor.capture());
+        assertThat(listCaptor.getValue()).hasSize(2);
+        then(successCountRedisCounter).should(times(1)).incrementSuccessCount(11L);
+        then(successCountRedisCounter).should(times(1)).incrementSuccessCount(12L);
     }
 
     private CouponPolicy manualAllUsersPolicy(Long policyId) {

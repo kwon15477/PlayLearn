@@ -49,17 +49,25 @@ public class AllUsersCouponMaterializer {
             try {
                 java.util.List<IssuedCoupon> savedCoupons = issuedCouponWriter.saveAllWithConcurrencyProtection(couponsToSave);
                 for (IssuedCoupon saved : savedCoupons) {
-                    successCountRedisCounter.incrementSuccessCount(saved.getPolicyId());
+                    incrementSuccessCountSafely(userId, saved.getPolicyId());
                 }
             } catch (CouponAlreadyIssuedException e) {
                 for (IssuedCoupon coupon : couponsToSave) {
                     try {
                         IssuedCoupon saved = issuedCouponWriter.saveWithConcurrencyProtection(coupon);
-                        successCountRedisCounter.incrementSuccessCount(saved.getPolicyId());
+                        incrementSuccessCountSafely(userId, saved.getPolicyId());
                     } catch (CouponAlreadyIssuedException ignore) {
                     }
                 }
             }
+        }
+    }
+
+    private void incrementSuccessCountSafely(Long userId, Long policyId) {
+        try {
+            successCountRedisCounter.incrementSuccessCount(policyId);
+        } catch (Exception e) {
+            log.warn("[전체회원 쿠폰 발급] 성공 카운트 Redis 반영 실패. 쿠폰 발급 자체는 정상 처리됩니다. userId={}, policyId={}", userId, policyId, e);
         }
     }
 
