@@ -23,7 +23,9 @@ import java.time.LocalDateTime;
         name = "coupon_reward_outbox_events",
         indexes = {
                 @Index(name = "idx_coupon_reward_outbox_status_id", columnList = "status, id"),
-                @Index(name = "idx_coupon_reward_outbox_user", columnList = "user_id, id")
+                @Index(name = "idx_coupon_reward_outbox_user", columnList = "user_id, id"),
+                @Index(name = "idx_coupon_reward_outbox_status_notified", columnList = "status, dead_notified_at, id"),
+                @Index(name = "idx_coupon_reward_outbox_status_type_id", columnList = "status, event_type, id")
         },
         uniqueConstraints = {
                 @UniqueConstraint(name = "uk_coupon_reward_outbox_event_key", columnNames = {"event_type", "event_key"})
@@ -68,6 +70,24 @@ public class CouponRewardOutboxEvent extends BaseTimeEntity {
 
     private LocalDateTime nextRetryAt;
 
+    private LocalDateTime deadAt;
+
+    private LocalDateTime deadNotifiedAt;
+
+    @Column(nullable = false)
+    private int manualRetryCount;
+
+    private LocalDateTime lastManualRetryAt;
+
+    private Long lastManualRetryBy;
+
+    private LocalDateTime resolvedAt;
+
+    private Long resolvedBy;
+
+    @Column(length = 500)
+    private String resolveNote;
+
     private CouponRewardOutboxEvent(Long userId, String eventType, String eventKey, String payload) {
         this.userId = userId;
         this.eventType = eventType;
@@ -75,6 +95,7 @@ public class CouponRewardOutboxEvent extends BaseTimeEntity {
         this.payload = payload;
         this.status = CouponRewardOutboxEventStatus.PENDING;
         this.retryCount = 0;
+        this.manualRetryCount = 0;
     }
 
     public static CouponRewardOutboxEvent userSignedUp(Long userId, String payload) {
@@ -109,10 +130,44 @@ public class CouponRewardOutboxEvent extends BaseTimeEntity {
         if (this.retryCount >= maxRetries) {
             this.status = CouponRewardOutboxEventStatus.DEAD;
             this.nextRetryAt = null;
+            this.deadAt = now;
+            this.deadNotifiedAt = null;
             return;
         }
 
         this.status = CouponRewardOutboxEventStatus.FAILED;
         this.nextRetryAt = now.plusSeconds(retryDelaySeconds);
+    }
+
+    /**
+     * 관리자 수동 재시도. DEAD 상태에서만 허용되며 자동 재시도 대상(PENDING)으로 되돌린다.
+     * lastError와 deadAt은 이력용으로 유지한다.
+     */
+    public void retryManually(Long adminId, LocalDateTime now) {
+        requireDead("retryManually");
+        this.status = CouponRewardOutboxEventStatus.PENDING;
+        this.retryCount = 0;
+        this.nextRetryAt = null;
+        this.deadNotifiedAt = null;
+        this.manualRetryCount++;
+        this.lastManualRetryAt = now;
+        this.lastManualRetryBy = adminId;
+    }
+
+    /**
+     * 관리자 수동 종결. DEAD 상태에서만 허용된다.
+     */
+    public void resolve(Long adminId, String note, LocalDateTime now) {
+        requireDead("resolve");
+        this.status = CouponRewardOutboxEventStatus.RESOLVED;
+        this.resolvedAt = now;
+        this.resolvedBy = adminId;
+        this.resolveNote = note;
+    }
+
+    private void requireDead(String action) {
+        if (this.status != CouponRewardOutboxEventStatus.DEAD) {
+            throw new CouponRewardOutboxStateException(this.id, this.status, action);
+        }
     }
 }
