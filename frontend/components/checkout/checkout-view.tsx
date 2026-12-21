@@ -13,6 +13,7 @@ import {
   getOrderName,
   savePendingPayment,
   type PaymentProvider,
+  type PendingPayment,
 } from '@/lib/checkout-payment'
 import { requestNicepayPayment, type NicepayAuthResult } from '@/lib/nicepay-payments'
 import { loadTossPayments } from '@/lib/toss-payments'
