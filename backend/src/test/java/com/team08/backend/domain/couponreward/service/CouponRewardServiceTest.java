@@ -8,6 +8,7 @@ import com.team08.backend.domain.couponreward.repository.CouponRewardHistoryRepo
 import com.team08.backend.domain.issuedcoupon.entity.IssuedCoupon;
 import com.team08.backend.domain.issuedcoupon.repository.IssuedCouponRepository;
 import com.team08.backend.domain.issuedcoupon.service.CouponIssueExecutor;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -43,6 +44,8 @@ class CouponRewardServiceTest {
     @Mock
     private IssuedCouponRepository issuedCouponRepository;
 
+    private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+
     private CouponRewardService couponRewardService;
 
     private final Clock clock = Clock.fixed(
@@ -60,7 +63,8 @@ class CouponRewardServiceTest {
         couponRewardService = new CouponRewardService(
                 couponPolicyRepository,
                 couponIssueExecutor,
-                clock
+                clock,
+                meterRegistry
         );
     }
 
