@@ -30,6 +30,8 @@ public class CouponRewardOutboxTransactionService {
     private static final long RETRY_MAX_DELAY_SECONDS = 600;
     private static final String DEAD_COUNTER_NAME = "outbox.dead.count";
     private static final String OUTBOX_TAG_VALUE = "coupon_reward";
+    static final int LOG_ERROR_MAX_LENGTH = 500;
+    static final String LOG_TRUNCATED_SUFFIX = "...(truncated)";
 
     private final CouponRewardOutboxEventRepository couponRewardOutboxEventRepository;
     private final CouponRewardService couponRewardService;
@@ -77,7 +79,7 @@ public class CouponRewardOutboxTransactionService {
                     event.getEventType(),
                     event.getUserId(),
                     event.getRetryCount(),
-                    event.getLastError());
+                    truncateForLog(event.getLastError()));
             meterRegistry.counter(
                     DEAD_COUNTER_NAME,
                     "outbox", OUTBOX_TAG_VALUE,
@@ -117,6 +119,17 @@ public class CouponRewardOutboxTransactionService {
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("쿠폰 보상 outbox payload 역직렬화 실패", e);
         }
+    }
+
+    /**
+     * 로그용으로 앞 LOG_ERROR_MAX_LENGTH자만 남긴다. 잘렸으면 끝에 LOG_TRUNCATED_SUFFIX를 붙인다.
+     * DB에 저장된 lastError 값은 바꾸지 않는다.
+     */
+    static String truncateForLog(String message) {
+        if (message == null || message.length() <= LOG_ERROR_MAX_LENGTH) {
+            return message;
+        }
+        return message.substring(0, LOG_ERROR_MAX_LENGTH) + LOG_TRUNCATED_SUFFIX;
     }
 
     private String failureMessage(RuntimeException cause) {
