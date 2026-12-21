@@ -107,3 +107,27 @@ jobs:
 
       - name: Build
         run: pnpm build
+
+  ci-result:
+    name: CI result
+    needs: [changes, backend-test, frontend-check]
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - name: Check job results
+        env:
+          CHANGES_RESULT: ${{ needs.changes.result }}
+          BACKEND_RESULT: ${{ needs.backend-test.result }}
+          FRONTEND_RESULT: ${{ needs.frontend-check.result }}
+          HAS_FAILURE: ${{ contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled') }}
+        run: |
+          echo "Detect changes: ${CHANGES_RESULT}"
+          echo "Backend test:   ${BACKEND_RESULT}"
+          echo "Frontend check: ${FRONTEND_RESULT}"
+          if [ "${HAS_FAILURE}" = "true" ]; then
+            echo "::error::One or more CI jobs failed or were cancelled."
+            exit 1
+          fi
+          echo "All CI jobs passed or were skipped."
