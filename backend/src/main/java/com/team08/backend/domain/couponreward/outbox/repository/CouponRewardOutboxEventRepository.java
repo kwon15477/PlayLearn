@@ -125,20 +125,34 @@ public interface CouponRewardOutboxEventRepository extends JpaRepository<CouponR
     );
 
     // ===== DEAD 알림 =====
+    //
+    // 사용 순서(한 트랜잭션 안에서):
+    //   1. snapshotAt(now)을 먼저 정한다.
+    //   2. findMaxUnnotifiedDeadId(snapshotAt)로 maxId를 잡는다. empty면 알림할 것이 없다.
+    //   3. countUnnotifiedDeadGroupByEventTypeUpToId / findRecentUnnotifiedDeadUpToId로 같은 (maxId, snapshotAt) 범위를 집계·조회한다.
+    //   4. 웹훅을 보낸다.
+    //   5. markDeadNotifiedUpToId(maxId, snapshotAt, now)로 같은 범위만 알림 완료로 찍는다. 반드시 트랜잭션의 마지막 단계여야 한다
+    //      (clearAutomatically로 앞서 로드한 엔티티가 detached된다).
+    //
+    // id는 생성 순서라 id <= maxId만으로는 집계 이후 DEAD가 된(id가 더 작은) 건까지 포함될 수 있다.
+    // 그래서 모든 쿼리에 dead_at <= snapshotAt 조건을 함께 건다. DEAD 행의 dead_at은 null이 아니다
+    // (기존 행은 V20이 백필하고, 새 DEAD는 markFailed가 채운다).
 
     /**
-     * 아직 알림되지 않은 DEAD 이벤트의 최대 id. 없으면 empty.
+     * snapshotAt 이전에 DEAD가 된 미알림 DEAD 이벤트의 최대 id. 없으면 empty.
+     * 사용 순서는 위 "DEAD 알림" 주석을 따른다.
      */
     @Query("""
             SELECT MAX(e.id)
             FROM CouponRewardOutboxEvent e
             WHERE e.status = com.team08.backend.domain.couponreward.outbox.entity.CouponRewardOutboxEventStatus.DEAD
               AND e.deadNotifiedAt IS NULL
+              AND e.deadAt <= :snapshotAt
             """)
-    Optional<Long> findMaxUnnotifiedDeadId();
+    Optional<Long> findMaxUnnotifiedDeadId(@Param("snapshotAt") LocalDateTime snapshotAt);
 
     /**
-     * id <= maxId 범위의 미알림 DEAD 이벤트를 eventType별로 센다.
+     * id <= maxId이고 dead_at <= snapshotAt인 미알림 DEAD 이벤트를 eventType별로 센다.
      */
     @Query("""
             SELECT new com.team08.backend.domain.couponreward.outbox.dto.CouponRewardOutboxEventTypeCount(e.eventType, COUNT(e))
@@ -146,12 +160,17 @@ public interface CouponRewardOutboxEventRepository extends JpaRepository<CouponR
             WHERE e.status = com.team08.backend.domain.couponreward.outbox.entity.CouponRewardOutboxEventStatus.DEAD
               AND e.deadNotifiedAt IS NULL
               AND e.id <= :maxId
+              AND e.deadAt <= :snapshotAt
             GROUP BY e.eventType
             """)
-    List<CouponRewardOutboxEventTypeCount> countUnnotifiedDeadGroupByEventTypeUpToId(@Param("maxId") Long maxId);
+    List<CouponRewardOutboxEventTypeCount> countUnnotifiedDeadGroupByEventTypeUpToId(
+            @Param("maxId") Long maxId,
+            @Param("snapshotAt") LocalDateTime snapshotAt
+    );
 
     /**
-     * id <= maxId 범위의 미알림 DEAD 이벤트를 id 내림차순으로 조회한다. 건수는 pageable의 size로 제한한다.
+     * id <= maxId이고 dead_at <= snapshotAt인 미알림 DEAD 이벤트를 id 내림차순으로 조회한다.
+     * 건수는 pageable의 size로 제한한다.
      */
     @Query("""
             SELECT e
@@ -159,13 +178,20 @@ public interface CouponRewardOutboxEventRepository extends JpaRepository<CouponR
             WHERE e.status = com.team08.backend.domain.couponreward.outbox.entity.CouponRewardOutboxEventStatus.DEAD
               AND e.deadNotifiedAt IS NULL
               AND e.id <= :maxId
+              AND e.deadAt <= :snapshotAt
             ORDER BY e.id DESC
             """)
-    List<CouponRewardOutboxEvent> findRecentUnnotifiedDeadUpToId(@Param("maxId") Long maxId, Pageable pageable);
+    List<CouponRewardOutboxEvent> findRecentUnnotifiedDeadUpToId(
+            @Param("maxId") Long maxId,
+            @Param("snapshotAt") LocalDateTime snapshotAt,
+            Pageable pageable
+    );
 
     /**
-     * id <= maxId 범위에서 여전히 DEAD이고 아직 알림되지 않은 이벤트에만 dead_notified_at을 찍는다.
+     * id <= maxId이고 dead_at <= snapshotAt인 범위에서 여전히 DEAD이고 아직 알림되지 않은 이벤트에만
+     * dead_notified_at을 찍는다. 집계에 쓴 것과 같은 (maxId, snapshotAt)을 넘겨야 한다.
      * 벌크 UPDATE라 updated_at(auditing)은 갱신되지 않는다.
+     * clearAutomatically로 영속성 컨텍스트가 비워지므로 트랜잭션의 마지막 단계에서 호출한다.
      *
      * @return 실제로 갱신된 건수
      */
@@ -176,6 +202,11 @@ public interface CouponRewardOutboxEventRepository extends JpaRepository<CouponR
             WHERE e.status = com.team08.backend.domain.couponreward.outbox.entity.CouponRewardOutboxEventStatus.DEAD
               AND e.deadNotifiedAt IS NULL
               AND e.id <= :maxId
+              AND e.deadAt <= :snapshotAt
             """)
-    int markDeadNotifiedUpToId(@Param("maxId") Long maxId, @Param("now") LocalDateTime now);
+    int markDeadNotifiedUpToId(
+            @Param("maxId") Long maxId,
+            @Param("snapshotAt") LocalDateTime snapshotAt,
+            @Param("now") LocalDateTime now
+    );
 }

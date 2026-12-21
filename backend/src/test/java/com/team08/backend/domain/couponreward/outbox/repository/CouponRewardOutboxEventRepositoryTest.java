@@ -131,18 +131,18 @@ class CouponRewardOutboxEventRepositoryTest {
         save(signup());
         save(failed(signup()));
 
-        assertThat(repository.findMaxUnnotifiedDeadId()).isEmpty();
+        assertThat(repository.findMaxUnnotifiedDeadId(NOW)).isEmpty();
     }
 
     @Test
     @DisplayName("이미 알림된 DEAD와 DEAD가 아닌 건을 빼고 미알림 DEAD의 최대 id를 찾는다")
     void findMaxUnnotifiedDeadId_ignoresNotifiedAndOtherStatus() {
         CouponRewardOutboxEvent notified = save(dead(signup()));
-        repository.markDeadNotifiedUpToId(notified.getId(), NOW);
+        repository.markDeadNotifiedUpToId(notified.getId(), NOW, NOW);
         CouponRewardOutboxEvent unnotified = save(dead(signup()));
         save(signup());
 
-        assertThat(repository.findMaxUnnotifiedDeadId()).contains(unnotified.getId());
+        assertThat(repository.findMaxUnnotifiedDeadId(NOW)).contains(unnotified.getId());
     }
 
     @Test
@@ -156,8 +156,8 @@ class CouponRewardOutboxEventRepositoryTest {
         CouponRewardOutboxEvent afterMax = save(dead(attendance()));
         Long maxId = d4.getId();
 
-        List<CouponRewardOutboxEventTypeCount> counts = repository.countUnnotifiedDeadGroupByEventTypeUpToId(maxId);
-        List<CouponRewardOutboxEvent> recent = repository.findRecentUnnotifiedDeadUpToId(maxId, PageRequest.of(0, 3));
+        List<CouponRewardOutboxEventTypeCount> counts = repository.countUnnotifiedDeadGroupByEventTypeUpToId(maxId, NOW);
+        List<CouponRewardOutboxEvent> recent = repository.findRecentUnnotifiedDeadUpToId(maxId, NOW, PageRequest.of(0, 3));
 
         assertThat(counts)
                 .extracting(CouponRewardOutboxEventTypeCount::eventType, CouponRewardOutboxEventTypeCount::count)
@@ -175,13 +175,13 @@ class CouponRewardOutboxEventRepositoryTest {
     void markDeadNotifiedUpToId_onlyUnnotifiedDeadUpToMaxId() {
         LocalDateTime earlier = NOW.minusHours(1);
         CouponRewardOutboxEvent alreadyNotified = save(dead(signup()));
-        repository.markDeadNotifiedUpToId(alreadyNotified.getId(), earlier);
+        repository.markDeadNotifiedUpToId(alreadyNotified.getId(), NOW, earlier);
 
         CouponRewardOutboxEvent target1 = save(dead(signup()));
         CouponRewardOutboxEvent retriedToPending = save(dead(attendance()));
         CouponRewardOutboxEvent target2 = save(dead(signup()));
         CouponRewardOutboxEvent failed = save(failed(signup()));
-        Long maxId = repository.findMaxUnnotifiedDeadId().orElseThrow();
+        Long maxId = repository.findMaxUnnotifiedDeadId(NOW).orElseThrow();
         assertThat(maxId).isEqualTo(target2.getId());
 
         // maxId를 잡은 뒤 관리자가 재시도해 PENDING이 된 건, maxId 이후 새로 DEAD가 된 건
@@ -190,7 +190,7 @@ class CouponRewardOutboxEventRepositoryTest {
         repository.saveAndFlush(toRetry);
         CouponRewardOutboxEvent afterMax = save(dead(signup()));
 
-        int updated = repository.markDeadNotifiedUpToId(maxId, NOW);
+        int updated = repository.markDeadNotifiedUpToId(maxId, NOW, NOW);
 
         assertThat(updated).isEqualTo(2);
         assertThat(reload(target1).getDeadNotifiedAt()).isEqualTo(NOW);
@@ -200,9 +200,59 @@ class CouponRewardOutboxEventRepositoryTest {
         assertThat(reload(retriedToPending).getStatus()).isEqualTo(CouponRewardOutboxEventStatus.PENDING);
         assertThat(reload(failed).getDeadNotifiedAt()).isNull();
         assertThat(reload(afterMax).getDeadNotifiedAt()).isNull();
-        assertThat(repository.findMaxUnnotifiedDeadId()).contains(afterMax.getId());
+        assertThat(repository.findMaxUnnotifiedDeadId(NOW)).contains(afterMax.getId());
 
-        assertThat(repository.markDeadNotifiedUpToId(maxId, NOW.plusMinutes(1))).isZero();
+        assertThat(repository.markDeadNotifiedUpToId(maxId, NOW, NOW.plusMinutes(1))).isZero();
+    }
+
+    @Test
+    @DisplayName("maxId 이하 id라도 dead_at이 snapshotAt 이후인 DEAD는 최대 id·집계·최근 N건·일괄 갱신에서 모두 빠지고, dead_at == snapshotAt은 포함된다")
+    void unnotifiedDead_excludesDeadAfterSnapshotAt() {
+        LocalDateTime snapshotAt = NOW;
+        LocalDateTime afterSnapshot = snapshotAt.plusSeconds(1);
+
+        // id가 가장 작은 FAILED 건: 집계 시점 이후 DEAD가 된다
+        CouponRewardOutboxEvent lateDead = save(failed(attendance()));
+        CouponRewardOutboxEvent beforeSnapshot = save(deadAt(signup(), snapshotAt.minusMinutes(1)));
+        CouponRewardOutboxEvent atSnapshot = save(deadAt(signup(), snapshotAt));
+        // id가 가장 큰 DEAD지만 snapshotAt 이후 DEAD가 됐다
+        CouponRewardOutboxEvent newestAfterSnapshot = save(deadAt(attendance(), afterSnapshot));
+
+        Long maxId = repository.findMaxUnnotifiedDeadId(snapshotAt).orElseThrow();
+        assertThat(maxId).isEqualTo(atSnapshot.getId());
+
+        // 집계 이후·UPDATE 이전에 maxId보다 작은 id의 FAILED 건이 DEAD가 된다
+        CouponRewardOutboxEvent toDead = repository.findById(lateDead.getId()).orElseThrow();
+        failTimes(toDead, MAX_RETRIES - 1, afterSnapshot);
+        repository.saveAndFlush(toDead);
+        assertThat(reload(lateDead).getStatus()).isEqualTo(CouponRewardOutboxEventStatus.DEAD);
+        assertThat(lateDead.getId()).isLessThan(maxId);
+
+        List<CouponRewardOutboxEventTypeCount> counts =
+                repository.countUnnotifiedDeadGroupByEventTypeUpToId(maxId, snapshotAt);
+        List<CouponRewardOutboxEvent> recent =
+                repository.findRecentUnnotifiedDeadUpToId(maxId, snapshotAt, PageRequest.of(0, 10));
+
+        assertThat(counts)
+                .extracting(CouponRewardOutboxEventTypeCount::eventType, CouponRewardOutboxEventTypeCount::count)
+                .containsExactly(tuple(USER_SIGNED_UP_EVENT, 2L));
+        assertThat(recent).extracting(CouponRewardOutboxEvent::getId)
+                .containsExactly(atSnapshot.getId(), beforeSnapshot.getId());
+
+        int updated = repository.markDeadNotifiedUpToId(maxId, snapshotAt, NOW.plusMinutes(5));
+
+        assertThat(updated).isEqualTo(2);
+        assertThat(reload(beforeSnapshot).getDeadNotifiedAt()).isEqualTo(NOW.plusMinutes(5));
+        assertThat(reload(atSnapshot).getDeadNotifiedAt()).isEqualTo(NOW.plusMinutes(5));
+        assertThat(reload(lateDead).getDeadNotifiedAt()).isNull();
+        assertThat(reload(newestAfterSnapshot).getDeadNotifiedAt()).isNull();
+
+        // 다음 알림 주기(snapshotAt을 늦춘 경우)에 빠졌던 건들이 잡힌다
+        LocalDateTime nextSnapshotAt = afterSnapshot;
+        assertThat(repository.findMaxUnnotifiedDeadId(nextSnapshotAt)).contains(newestAfterSnapshot.getId());
+        assertThat(repository.countUnnotifiedDeadGroupByEventTypeUpToId(newestAfterSnapshot.getId(), nextSnapshotAt))
+                .extracting(CouponRewardOutboxEventTypeCount::eventType, CouponRewardOutboxEventTypeCount::count)
+                .containsExactly(tuple(ATTENDANCE_CHECKED_EVENT, 2L));
     }
 
     @Test
@@ -244,6 +294,11 @@ class CouponRewardOutboxEventRepositoryTest {
 
     private CouponRewardOutboxEvent dead(CouponRewardOutboxEvent event) {
         failTimes(event, MAX_RETRIES, NOW);
+        return event;
+    }
+
+    private CouponRewardOutboxEvent deadAt(CouponRewardOutboxEvent event, LocalDateTime at) {
+        failTimes(event, MAX_RETRIES, at);
         return event;
     }
 
