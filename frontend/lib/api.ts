@@ -1214,15 +1214,6 @@ export const api = {
     mutate<NicepayPreparePaymentResponse>(`/api/payments/${orderId}/nicepay/prepare`, 'POST', request),
   refundPayment: (orderId: number | string) =>
     mutate<PaymentResponse>(`/api/payments/${orderId}/refund`, 'POST'),
-  confirmPayment: (
-    orderId: number,
-    paymentKey: string,
-    method: string,
-    amount: number,
-    issuedCouponId?: number | null,
-    idempotencyKey?: string | null,
-  ) =>
-    api.confirmMockPayment(orderId, paymentKey, method, amount, issuedCouponId, idempotencyKey),
 
   // Studies
   getMyStudies: async (): Promise<EnrolledCourse[]> => {
