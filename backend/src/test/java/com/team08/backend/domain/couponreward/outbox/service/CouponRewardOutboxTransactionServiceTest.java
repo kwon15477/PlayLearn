@@ -6,6 +6,7 @@ import com.team08.backend.domain.couponreward.outbox.entity.CouponRewardOutboxEv
 import com.team08.backend.domain.couponreward.outbox.entity.CouponRewardOutboxEventStatus;
 import com.team08.backend.domain.couponreward.outbox.repository.CouponRewardOutboxEventRepository;
 import com.team08.backend.domain.couponreward.service.CouponRewardService;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -21,7 +22,10 @@ import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.BDDMockito.given;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.BDDMockito.then;
+import static org.mockito.Mockito.mock;
 
 @ExtendWith(MockitoExtension.class)
 class CouponRewardOutboxTransactionServiceTest {
@@ -93,5 +97,102 @@ class CouponRewardOutboxTransactionServiceTest {
         assertThat(event.getRetryCount()).isEqualTo(1);
         assertThat(event.getLastError()).isEqualTo("failed");
         assertThat(event.getNextRetryAt()).isEqualTo(LocalDateTime.now(clock).plusSeconds(10));
+    }
+
+    @Test
+    @DisplayName("FAILED 전환 시에는 DEAD 카운터를 올리지 않는다")
+    void markFailed_toFailed_doesNotIncrementDeadCounter() {
+        // given
+        SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+        CouponRewardOutboxTransactionService service = serviceWith(meterRegistry);
+        CouponRewardOutboxEvent event = CouponRewardOutboxEvent.userSignedUp(1L, "{\"userId\":1}");
+        given(couponRewardOutboxEventRepository.findByIdForUpdate(10L)).willReturn(Optional.of(event));
+
+        // when
+        service.markFailed(10L, new IllegalStateException("failed"));
+
+        // then
+        assertThat(event.getStatus()).isEqualTo(CouponRewardOutboxEventStatus.FAILED);
+        assertThat(meterRegistry.find("outbox.dead.count").counter()).isNull();
+    }
+
+    @Test
+    @DisplayName("이번 실패로 DEAD가 되면 outbox/event_type 태그로 DEAD 카운터를 1 올린다")
+    void markFailed_toDead_incrementsDeadCounterWithTags() {
+        // given
+        SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+        CouponRewardOutboxTransactionService service = serviceWith(meterRegistry);
+        CouponRewardOutboxEvent event = eventFailed(4);
+        given(couponRewardOutboxEventRepository.findByIdForUpdate(10L)).willReturn(Optional.of(event));
+
+        // when
+        service.markFailed(10L, new IllegalStateException("final failure"));
+
+        // then
+        assertThat(event.getStatus()).isEqualTo(CouponRewardOutboxEventStatus.DEAD);
+        assertThat(event.getDeadAt()).isEqualTo(LocalDateTime.now(clock));
+        assertThat(meterRegistry.get("outbox.dead.count")
+                .tag("outbox", "coupon_reward")
+                .tag("event_type", CouponRewardOutboxEvent.USER_SIGNED_UP_EVENT)
+                .counter()
+                .count()).isEqualTo(1.0);
+        assertThat(meterRegistry.get("outbox.dead.count").counter().getId().getTags())
+                .extracting(tag -> tag.getKey())
+                .containsExactlyInAnyOrder("outbox", "event_type");
+    }
+
+    @Test
+    @DisplayName("이미 DEAD인 이벤트는 다시 처리하지 않고 카운터도 올리지 않는다")
+    void markFailed_alreadyDead_doesNotIncrementDeadCounter() {
+        // given
+        SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+        CouponRewardOutboxTransactionService service = serviceWith(meterRegistry);
+        CouponRewardOutboxEvent event = eventFailed(5);
+        given(couponRewardOutboxEventRepository.findByIdForUpdate(10L)).willReturn(Optional.of(event));
+
+        // when
+        service.markFailed(10L, new IllegalStateException("again"));
+
+        // then
+        assertThat(event.getRetryCount()).isEqualTo(5);
+        assertThat(meterRegistry.find("outbox.dead.count").counter()).isNull();
+    }
+
+    @Test
+    @DisplayName("MeterRegistry가 예외를 던져도 markFailed는 예외 없이 끝나고 이벤트는 DEAD다")
+    void markFailed_meterRegistryThrows_stillMarksDead() {
+        // given
+        MeterRegistry throwingRegistry = mock(MeterRegistry.class);
+        given(throwingRegistry.counter(anyString(), any(String[].class)))
+                .willThrow(new IllegalStateException("registry down"));
+        CouponRewardOutboxTransactionService service = serviceWith(throwingRegistry);
+        CouponRewardOutboxEvent event = eventFailed(4);
+        given(couponRewardOutboxEventRepository.findByIdForUpdate(10L)).willReturn(Optional.of(event));
+
+        // when
+        service.markFailed(10L, new IllegalStateException("final failure"));
+
+        // then
+        assertThat(event.getStatus()).isEqualTo(CouponRewardOutboxEventStatus.DEAD);
+        assertThat(event.getDeadAt()).isNotNull();
+        then(throwingRegistry).should().counter(anyString(), any(String[].class));
+    }
+
+    private CouponRewardOutboxTransactionService serviceWith(MeterRegistry meterRegistry) {
+        return new CouponRewardOutboxTransactionService(
+                couponRewardOutboxEventRepository,
+                couponRewardService,
+                new ObjectMapper().findAndRegisterModules(),
+                clock,
+                meterRegistry
+        );
+    }
+
+    private CouponRewardOutboxEvent eventFailed(int times) {
+        CouponRewardOutboxEvent event = CouponRewardOutboxEvent.userSignedUp(1L, "{\"userId\":1}");
+        for (int i = 0; i < times; i++) {
+            event.markFailed("error", LocalDateTime.now(clock), 5, 10);
+        }
+        return event;
     }
 }
