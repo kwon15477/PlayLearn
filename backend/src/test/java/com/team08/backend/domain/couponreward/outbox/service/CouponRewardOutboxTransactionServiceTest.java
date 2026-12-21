@@ -6,6 +6,7 @@ import com.team08.backend.domain.couponreward.outbox.entity.CouponRewardOutboxEv
 import com.team08.backend.domain.couponreward.outbox.entity.CouponRewardOutboxEventStatus;
 import com.team08.backend.domain.couponreward.outbox.repository.CouponRewardOutboxEventRepository;
 import com.team08.backend.domain.couponreward.service.CouponRewardService;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -45,7 +46,8 @@ class CouponRewardOutboxTransactionServiceTest {
                 couponRewardOutboxEventRepository,
                 couponRewardService,
                 objectMapper,
-                clock
+                clock,
+                new SimpleMeterRegistry()
         );
         CouponRewardOutboxEvent event = CouponRewardOutboxEvent.userSignedUp(
                 1L,
@@ -77,7 +79,8 @@ class CouponRewardOutboxTransactionServiceTest {
                 couponRewardOutboxEventRepository,
                 couponRewardService,
                 objectMapper,
-                clock
+                clock,
+                new SimpleMeterRegistry()
         );
         CouponRewardOutboxEvent event = CouponRewardOutboxEvent.userSignedUp(1L, "{\"userId\":1}");
         given(couponRewardOutboxEventRepository.findByIdForUpdate(10L)).willReturn(Optional.of(event));
