@@ -188,6 +188,19 @@ class CouponRewardOutboxTransactionServiceTest {
         );
     }
 
+    @Test
+    @DisplayName("DEAD 로그용 lastError는 500자를 넘으면 앞 500자만 남기고 잘림 표시를 붙이며, null과 500자 이하는 그대로 둔다")
+    void truncateForLog() {
+        String exact = "a".repeat(CouponRewardOutboxTransactionService.LOG_ERROR_MAX_LENGTH);
+        String over = exact + "b";
+
+        assertThat(CouponRewardOutboxTransactionService.truncateForLog(null)).isNull();
+        assertThat(CouponRewardOutboxTransactionService.truncateForLog("short")).isEqualTo("short");
+        assertThat(CouponRewardOutboxTransactionService.truncateForLog(exact)).isEqualTo(exact);
+        assertThat(CouponRewardOutboxTransactionService.truncateForLog(over))
+                .isEqualTo(exact + CouponRewardOutboxTransactionService.LOG_TRUNCATED_SUFFIX);
+    }
+
     private CouponRewardOutboxEvent eventFailed(int times) {
         CouponRewardOutboxEvent event = CouponRewardOutboxEvent.userSignedUp(1L, "{\"userId\":1}");
         for (int i = 0; i < times; i++) {
