@@ -8,6 +8,7 @@ import com.team08.backend.domain.couponreward.repository.CouponRewardHistoryRepo
 import com.team08.backend.domain.issuedcoupon.entity.IssuedCoupon;
 import com.team08.backend.domain.issuedcoupon.repository.IssuedCouponRepository;
 import com.team08.backend.domain.issuedcoupon.service.CouponIssueExecutor;
+import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -26,7 +27,9 @@ import java.time.ZoneId;
 import java.util.Optional;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.BDDMockito.given;
 import static org.mockito.BDDMockito.then;
@@ -316,6 +319,69 @@ class CouponRewardServiceTest {
         // then
         then(couponPolicyRepository).shouldHaveNoInteractions();
         then(couponRewardHistoryRepository).shouldHaveNoInteractions();
+        then(issuedCouponRepository).shouldHaveNoInteractions();
+    }
+
+    @Test
+    @DisplayName("활성 자동발급 정책이 없으면 reason/reward_type 태그로 skipped 카운터를 올린다")
+    void issueReward_noActivePolicy_incrementsSkippedCounter() {
+        // given
+        given(couponPolicyRepository.findActiveByAutoIssueType(eq(AutoIssueType.ATTENDANCE_STREAK), any(LocalDateTime.class)))
+                .willReturn(Optional.empty());
+
+        // when
+        couponRewardService.issueAttendanceStreakReward(1L, 7);
+        couponRewardService.issueAttendanceStreakReward(2L, 14);
+
+        // then
+        assertThat(meterRegistry.get("coupon.reward.skipped")
+                .tag("reason", "no_active_policy")
+                .tag("reward_type", AutoIssueType.ATTENDANCE_STREAK.name())
+                .counter()
+                .count()).isEqualTo(2.0);
+        then(issuedCouponRepository).shouldHaveNoInteractions();
+    }
+
+    @Test
+    @DisplayName("활성 정책이 있어 발급하면 skipped 카운터를 올리지 않는다")
+    void issueReward_withActivePolicy_doesNotIncrementSkippedCounter() {
+        // given
+        Long userId = 1L;
+        CouponPolicy policy = policy(10L);
+        given(couponPolicyRepository.findActiveByAutoIssueType(eq(AutoIssueType.SIGNUP), any(LocalDateTime.class)))
+                .willReturn(Optional.of(policy));
+        given(issuedCouponRepository.findByUserIdAndPolicyId(userId, 10L))
+                .willReturn(Optional.empty());
+        given(couponRewardHistoryRepository.save(any(CouponRewardHistory.class)))
+                .willAnswer(invocation -> invocation.getArgument(0));
+        given(issuedCouponRepository.save(any(IssuedCoupon.class)))
+                .willAnswer(invocation -> invocation.getArgument(0));
+
+        // when
+        couponRewardService.issueSignupReward(userId);
+
+        // then
+        assertThat(meterRegistry.find("coupon.reward.skipped").counter()).isNull();
+    }
+
+    @Test
+    @DisplayName("skipped 카운터 기록이 실패해도 예외 없이 건너뛴다")
+    void issueReward_noActivePolicy_meterRegistryThrows_doesNotPropagate() {
+        // given
+        MeterRegistry throwingRegistry = Mockito.mock(MeterRegistry.class);
+        given(throwingRegistry.counter(anyString(), any(String[].class)))
+                .willThrow(new IllegalStateException("registry down"));
+        CouponRewardService service = new CouponRewardService(
+                couponPolicyRepository,
+                new CouponIssueExecutor(couponRewardHistoryRepository, issuedCouponRepository, clock),
+                clock,
+                throwingRegistry
+        );
+        given(couponPolicyRepository.findActiveByAutoIssueType(eq(AutoIssueType.SIGNUP), any(LocalDateTime.class)))
+                .willReturn(Optional.empty());
+
+        // when & then
+        assertThatCode(() -> service.issueSignupReward(1L)).doesNotThrowAnyException();
         then(issuedCouponRepository).shouldHaveNoInteractions();
     }
 
