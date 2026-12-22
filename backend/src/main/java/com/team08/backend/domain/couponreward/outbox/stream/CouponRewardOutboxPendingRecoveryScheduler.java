@@ -3,6 +3,7 @@ package com.team08.backend.domain.couponreward.outbox.stream;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.team08.backend.domain.couponreward.outbox.service.CouponRewardOutboxWorker;
 import com.team08.backend.global.redis.stream.AbstractPendingRecoveryScheduler;
+import io.micrometer.core.instrument.MeterRegistry;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.data.redis.core.StringRedisTemplate;
 import org.springframework.scheduling.annotation.Scheduled;
@@ -15,14 +16,20 @@ import java.util.function.Consumer;
 @ConditionalOnProperty(name = "app.coupon-reward.stream-worker.enabled", havingValue = "true", matchIfMissing = true)
 public class CouponRewardOutboxPendingRecoveryScheduler extends AbstractPendingRecoveryScheduler {
 
+    private static final String POISON_COUNTER_NAME = "outbox.stream.poison.count";
+    private static final String OUTBOX_TAG_VALUE = "coupon_reward";
+
     private final CouponRewardOutboxWorker couponRewardOutboxWorker;
+    private final MeterRegistry meterRegistry;
 
     public CouponRewardOutboxPendingRecoveryScheduler(
             StringRedisTemplate redisTemplate,
             ObjectMapper objectMapper,
-            CouponRewardOutboxWorker couponRewardOutboxWorker) {
+            CouponRewardOutboxWorker couponRewardOutboxWorker,
+            MeterRegistry meterRegistry) {
         super(redisTemplate, objectMapper, "coupon-reward-outbox");
         this.couponRewardOutboxWorker = couponRewardOutboxWorker;
+        this.meterRegistry = meterRegistry;
     }
 
     @Override
@@ -53,6 +60,16 @@ public class CouponRewardOutboxPendingRecoveryScheduler extends AbstractPendingR
                 org.slf4j.LoggerFactory.getLogger(CouponRewardOutboxPendingRecoveryScheduler.class)
                         .warn("Reward Outbox 복구 처리 중 예외 발생. recordId={}", record.recordId(), e);
             }
+        }
+    }
+
+    @Override
+    protected void onPoisonMessage(ClaimedRecord record) {
+        try {
+            meterRegistry.counter(POISON_COUNTER_NAME, "outbox", OUTBOX_TAG_VALUE).increment();
+        } catch (Exception e) {
+            org.slf4j.LoggerFactory.getLogger(CouponRewardOutboxPendingRecoveryScheduler.class)
+                    .warn("Reward Outbox poison 메트릭 기록 실패. recordId={}", record.recordId(), e);
         }
     }
 }
